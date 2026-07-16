@@ -1,0 +1,76 @@
+{
+  "basicConstraints": 13,
+  "criticalExtensionOIDs": [
+    "Nam",
+    "vitae",
+    "sit"
+  ],
+  "extendedKeyUsage": [
+    "Nam",
+    "convallis",
+    "lectus"
+  ],
+  "extensions": [
+    {
+      "criticality": false,
+      "oid": "consectetur"
+    }
+  ],
+  "issuerAlternativeNames": [
+    {
+      "name": "Bud",
+      "type": 56
+    }
+  ],
+  "issuerDN": {
+    "commonName": "lectus",
+    "name": "Dante"
+  },
+  "issuerUniqueID": [
+    true,
+    true
+  ],
+  "issuerX500Principal": {
+    "name": "Aaron"
+  },
+  "keyUsage": [
+    false,
+    true,
+    false
+  ],
+  "name": "Buck",
+  "nonCriticalExtensionOIDs": [
+    "venenatis",
+    "dolor",
+    "lectus"
+  ],
+  "notAfter": "2022-03-25",
+  "notBefore": "2025-10-30",
+  "publicKey": {
+    "algorithm": "semper",
+    "modulus": 50,
+    "params": 40,
+    "publicKey": "sodales"
+  },
+  "serialNumber": 2,
+  "serialNumberObject": {
+    "serialNumber": 38
+  },
+  "sigAlgName": "sed",
+  "sigAlgOID": "Lorem",
+  "subjectAlternativeNames": [
+    {
+      "name": "Albert",
+      "type": 19
+    }
+  ],
+  "subjectDN": {
+    "commonName": "consectetur",
+    "name": "America"
+  },
+  "subjectX500Principal": {
+    "name": "Anastacia"
+  },
+  "type": "dui",
+  "version": 95
+}

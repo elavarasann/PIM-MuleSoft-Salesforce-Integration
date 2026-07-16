@@ -1,0 +1,516 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:os="http://www.mulesoft.org/schema/mule/os"
+    xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
+    xmlns:http="http://www.mulesoft.org/schema/mule/http"
+    xmlns="http://www.mulesoft.org/schema/mule/core"
+    xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/salesforce http://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="8081" />
+    </http:listener-config>
+
+    <configuration-properties file="local.properties" />
+    <configuration-properties file="salesforce.properties" />
+    <configuration-properties file="salesforce-oauth.properties" />
+
+    <http:request-config name="Akeneo_Token_Config" doc:name="Akeneo token config">
+        <http:request-connection host="${akeneo.host}" port="${akeneo.port}" protocol="HTTP">
+            <http:authentication>
+                <http:basic-authentication
+                    username="${akeneo.clientId}"
+                    password="${akeneo.clientSecret}" />
+            </http:authentication>
+        </http:request-connection>
+    </http:request-config>
+
+    <http:request-config name="Akeneo_API_Config" doc:name="Akeneo API config">
+        <http:request-connection host="${akeneo.host}" port="${akeneo.port}" protocol="HTTP" />
+    </http:request-config>
+
+    <http:request-config name="Local_Mule_API_Config" doc:name="Local Mule API config">
+        <http:request-connection host="localhost" port="8081" protocol="HTTP" />
+    </http:request-config>
+
+    <salesforce:sfdc-config name="Salesforce_Config" doc:name="Salesforce config">
+        <salesforce:oauth-client-credentials-connection apiVersion="67.0">
+            <salesforce:oauth-client-credentials
+                clientId="${salesforce.oauth.clientId}"
+                clientSecret="${salesforce.oauth.clientSecret}"
+                tokenUrl="${salesforce.oauth.tokenUrl}" />
+        </salesforce:oauth-client-credentials-connection>
+    </salesforce:sfdc-config>
+
+    <flow name="health-check-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/health"
+            allowedMethods="GET"
+            doc:name="Health Listener" />
+        <set-payload
+            value='#[output application/json --- { status: "UP", application: "akeneo-salesforce-integration", runtime: "4.11.6", java: "17" }]'
+            mimeType="application/json"
+            doc:name="Health Response" />
+    </flow>
+
+    <flow name="get-akeneo-products-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/akeneo/products"
+            allowedMethods="GET"
+            doc:name="Products Listener" />
+
+        <http:request
+            config-ref="Akeneo_Token_Config"
+            method="POST"
+            path="/api/oauth/v1/token"
+            target="tokenResponse"
+            doc:name="Get Akeneo Access Token">
+            <http:body><![CDATA[#[output application/x-www-form-urlencoded --- {
+                grant_type: "password",
+                username: p("akeneo.username"),
+                password: p("akeneo.password")
+            }]]]></http:body>
+        </http:request>
+
+        <set-variable
+            variableName="accessToken"
+            value='#[vars.tokenResponse.access_token]'
+            doc:name="Store Access Token" />
+
+        <http:request
+            config-ref="Akeneo_API_Config"
+            method="GET"
+            path="/api/rest/v1/products-uuid"
+            doc:name="Get Akeneo Products">
+            <http:headers><![CDATA[#[{
+                "Authorization": "Bearer " ++ vars.accessToken,
+                "Accept": "application/json"
+            }]]]></http:headers>
+            <http:query-params><![CDATA[#[{
+                "limit": (attributes.queryParams.limit default "10")
+            }]]]></http:query-params>
+        </http:request>
+    </flow>
+
+    <flow name="salesforce-products-test-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/salesforce/products"
+            allowedMethods="GET"
+            doc:name="Salesforce Products Listener" />
+
+        <salesforce:query
+            config-ref="Salesforce_Config"
+            doc:name="Query Salesforce Products">
+            <salesforce:salesforce-query><![CDATA[SELECT Id, Name, ProductCode, IsActive FROM Product2 LIMIT 10]]></salesforce:salesforce-query>
+        </salesforce:query>
+
+        <set-payload
+            value='#[output application/json --- payload]'
+            mimeType="application/json"
+            doc:name="Salesforce Products Response" />
+    </flow>
+
+    <flow name="sync-akeneo-products-to-salesforce-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/sync/products"
+            allowedMethods="POST"
+            doc:name="Sync Products Listener" />
+
+        <set-variable
+            variableName="pageSize"
+            value='#[attributes.queryParams.limit default "10"]'
+            doc:name="Store Page Size" />
+
+        <set-variable
+            variableName="pageNumber"
+            value='#[attributes.queryParams.page default "1"]'
+            doc:name="Store Page Number" />
+
+        <http:request
+            config-ref="Akeneo_Token_Config"
+            method="POST"
+            path="/api/oauth/v1/token"
+            target="tokenResponse"
+            doc:name="Get Akeneo Access Token">
+            <http:body><![CDATA[#[output application/x-www-form-urlencoded --- {
+                grant_type: "password",
+                username: p("akeneo.username"),
+                password: p("akeneo.password")
+            }]]]></http:body>
+        </http:request>
+
+        <set-variable
+            variableName="accessToken"
+            value='#[vars.tokenResponse.access_token]'
+            doc:name="Store Access Token" />
+
+        <http:request
+            config-ref="Akeneo_API_Config"
+            method="GET"
+            path="/api/rest/v1/products-uuid"
+            target="akeneoResponse"
+            doc:name="Get Akeneo Products">
+            <http:headers><![CDATA[#[{
+                "Authorization": "Bearer " ++ vars.accessToken,
+                "Accept": "application/json"
+            }]]]></http:headers>
+            <http:query-params><![CDATA[#[{
+                "limit": vars.pageSize,
+                "page": vars.pageNumber,
+                "pagination_type": "page"
+            }]]]></http:query-params>
+        </http:request>
+
+        <set-variable
+            variableName="salesforceProducts"
+            doc:name="Map Akeneo Products to Product2"
+            value='#[output application/java ---
+                (vars.akeneoResponse["_embedded"].items default []) map (product) -&gt; {
+                    Akeneo_UUID__c: product.uuid,
+                    ProductCode: product.identifier default product.uuid,
+                    Name: ((product.values.name default [])[0].data default product.identifier default product.uuid),
+                    Description: ((product.values.description default [])[0].data default null),
+                    IsActive: product.enabled default false
+                }
+            ]' />
+
+        <salesforce:upsert
+            config-ref="Salesforce_Config"
+            objectType="Product2"
+            externalIdFieldName="Akeneo_UUID__c"
+            target="upsertResult"
+            doc:name="Upsert Salesforce Products">
+            <salesforce:records><![CDATA[#[vars.salesforceProducts]]]></salesforce:records>
+        </salesforce:upsert>
+
+        <set-payload
+            value='#[output application/json --- {
+                page: vars.pageNumber as Number,
+                requested: sizeOf(vars.salesforceProducts),
+                next: vars.akeneoResponse["_links"].next.href default null,
+                result: vars.upsertResult
+            }]'
+            mimeType="application/json"
+            doc:name="Sync Response" />
+    </flow>
+
+    <flow name="sync-all-akeneo-products-to-salesforce-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/sync/all-products"
+            allowedMethods="POST"
+            doc:name="Sync All Products Listener" />
+
+        <set-variable
+            variableName="pageSize"
+            value="#[100]"
+            doc:name="Set Batch Size" />
+
+        <set-variable
+            variableName="processedCount"
+            value="#[0]"
+            doc:name="Initialize Processed Count" />
+
+        <http:request
+            config-ref="Akeneo_Token_Config"
+            method="POST"
+            path="/api/oauth/v1/token"
+            target="tokenResponse"
+            doc:name="Get Akeneo Access Token">
+            <http:body><![CDATA[#[output application/x-www-form-urlencoded --- {
+                grant_type: "password",
+                username: p("akeneo.username"),
+                password: p("akeneo.password")
+            }]]]></http:body>
+        </http:request>
+
+        <set-variable
+            variableName="accessToken"
+            value='#[vars.tokenResponse.access_token]'
+            doc:name="Store Access Token" />
+
+        <http:request
+            config-ref="Akeneo_API_Config"
+            method="GET"
+            path="/api/rest/v1/products-uuid"
+            target="countResponse"
+            doc:name="Count Akeneo Products">
+            <http:headers><![CDATA[#[{
+                "Authorization": "Bearer " ++ vars.accessToken,
+                "Accept": "application/json"
+            }]]]></http:headers>
+            <http:query-params><![CDATA[#[{
+                "limit": "1",
+                "page": "1",
+                "pagination_type": "page",
+                "with_count": "true"
+            }]]]></http:query-params>
+        </http:request>
+
+        <set-variable
+            variableName="totalProducts"
+            value='#[vars.countResponse.items_count default 0]'
+            doc:name="Store Product Count" />
+
+        <set-variable
+            variableName="totalPages"
+            value='#[output application/java --- ceil((vars.totalProducts as Number) / (vars.pageSize as Number))]'
+            doc:name="Calculate Page Count" />
+
+        <foreach collection="#[1 to vars.totalPages]" doc:name="Process Every Page">
+            <set-variable
+                variableName="currentPage"
+                value="#[payload]"
+                doc:name="Store Current Page" />
+
+            <http:request
+                config-ref="Akeneo_API_Config"
+                method="GET"
+                path="/api/rest/v1/products-uuid"
+                target="pageResponse"
+                doc:name="Get Product Page">
+                <http:headers><![CDATA[#[{
+                    "Authorization": "Bearer " ++ vars.accessToken,
+                    "Accept": "application/json"
+                }]]]></http:headers>
+                <http:query-params><![CDATA[#[{
+                    "limit": vars.pageSize,
+                    "page": vars.currentPage,
+                    "pagination_type": "page",
+                    "with_count": "false"
+                }]]]></http:query-params>
+            </http:request>
+
+            <set-variable
+                variableName="salesforceProducts"
+                doc:name="Map Product Page to Product2"
+                value='#[output application/java ---
+                    (vars.pageResponse["_embedded"].items default []) map (product) -&gt; {
+                        Akeneo_UUID__c: product.uuid,
+                        ProductCode: product.identifier default product.uuid,
+                        Name: ((product.values.name default [])[0].data default product.identifier default product.uuid),
+                        Description: ((product.values.description default [])[0].data default null),
+                        IsActive: product.enabled default false
+                    }
+                ]' />
+
+            <salesforce:upsert
+                config-ref="Salesforce_Config"
+                objectType="Product2"
+                externalIdFieldName="Akeneo_UUID__c"
+                target="pageUpsertResult"
+                doc:name="Upsert Product Page">
+                <salesforce:records><![CDATA[#[vars.salesforceProducts]]]></salesforce:records>
+            </salesforce:upsert>
+
+            <set-variable
+                variableName="processedCount"
+                value="#[vars.processedCount + sizeOf(vars.salesforceProducts)]"
+                doc:name="Update Processed Count" />
+        </foreach>
+
+        <set-payload
+            value='#[output application/json --- {
+                status: "completed",
+                totalProducts: vars.totalProducts,
+                totalPages: vars.totalPages,
+                pageSize: vars.pageSize,
+                processed: vars.processedCount
+            }]'
+            mimeType="application/json"
+            doc:name="All Products Sync Response" />
+    </flow>
+
+    <flow name="sync-updated-akeneo-products-to-salesforce-flow">
+        <http:listener
+            config-ref="HTTP_Listener_config"
+            path="/sync/updated-products"
+            allowedMethods="POST"
+            doc:name="Sync Updated Products Listener" />
+
+        <set-variable
+            variableName="since"
+            value='#[attributes.queryParams.since default "1970-01-01 00:00:00"]'
+            doc:name="Store Since Timestamp" />
+
+        <set-variable
+            variableName="pageSize"
+            value="#[100]"
+            doc:name="Set Incremental Batch Size" />
+
+        <set-variable
+            variableName="processedCount"
+            value="#[0]"
+            doc:name="Initialize Incremental Count" />
+
+        <set-variable
+            variableName="searchFilter"
+            value='#[output application/java --- write({updated: [{operator: ">", value: vars.since}]}, "application/json") as String]'
+            doc:name="Build Updated Search Filter" />
+
+        <http:request
+            config-ref="Akeneo_Token_Config"
+            method="POST"
+            path="/api/oauth/v1/token"
+            target="tokenResponse"
+            doc:name="Get Akeneo Access Token">
+            <http:body><![CDATA[#[output application/x-www-form-urlencoded --- {
+                grant_type: "password",
+                username: p("akeneo.username"),
+                password: p("akeneo.password")
+            }]]]></http:body>
+        </http:request>
+
+        <set-variable
+            variableName="accessToken"
+            value='#[vars.tokenResponse.access_token]'
+            doc:name="Store Access Token" />
+
+        <http:request
+            config-ref="Akeneo_API_Config"
+            method="GET"
+            path="/api/rest/v1/products-uuid"
+            target="countResponse"
+            doc:name="Count Updated Products">
+            <http:headers><![CDATA[#[{
+                "Authorization": "Bearer " ++ vars.accessToken,
+                "Accept": "application/json"
+            }]]]></http:headers>
+            <http:query-params><![CDATA[#[{
+                "limit": "1",
+                "page": "1",
+                "pagination_type": "page",
+                "with_count": "true",
+                "search": vars.searchFilter
+            }]]]></http:query-params>
+        </http:request>
+
+        <set-variable
+            variableName="totalProducts"
+            value='#[vars.countResponse.items_count default 0]'
+            doc:name="Store Updated Product Count" />
+
+        <set-variable
+            variableName="totalPages"
+            value='#[output application/java --- if ((vars.totalProducts as Number) == 0) 0 else ceil((vars.totalProducts as Number) / (vars.pageSize as Number))]'
+            doc:name="Calculate Incremental Pages" />
+
+        <choice doc:name="Process When Updates Exist">
+            <when expression="#[vars.totalProducts &gt; 0]">
+                <foreach collection="#[1 to vars.totalPages]" doc:name="Process Updated Pages">
+                    <set-variable
+                        variableName="currentPage"
+                        value="#[payload]"
+                        doc:name="Store Current Updated Page" />
+
+                    <http:request
+                        config-ref="Akeneo_API_Config"
+                        method="GET"
+                        path="/api/rest/v1/products-uuid"
+                        target="pageResponse"
+                        doc:name="Get Updated Product Page">
+                        <http:headers><![CDATA[#[{
+                            "Authorization": "Bearer " ++ vars.accessToken,
+                            "Accept": "application/json"
+                        }]]]></http:headers>
+                        <http:query-params><![CDATA[#[{
+                            "limit": vars.pageSize,
+                            "page": vars.currentPage,
+                            "pagination_type": "page",
+                            "with_count": "false",
+                            "search": vars.searchFilter
+                        }]]]></http:query-params>
+                    </http:request>
+
+                    <set-variable
+                        variableName="salesforceProducts"
+                        doc:name="Map Updated Products to Product2"
+                        value='#[output application/java ---
+                            (vars.pageResponse["_embedded"].items default []) map (product) -&gt; {
+                                Akeneo_UUID__c: product.uuid,
+                                ProductCode: product.identifier default product.uuid,
+                                Name: ((product.values.name default [])[0].data default product.identifier default product.uuid),
+                                Description: ((product.values.description default [])[0].data default null),
+                                IsActive: product.enabled default false
+                            }
+                        ]' />
+
+                    <salesforce:upsert
+                        config-ref="Salesforce_Config"
+                        objectType="Product2"
+                        externalIdFieldName="Akeneo_UUID__c"
+                        target="pageUpsertResult"
+                        doc:name="Upsert Updated Product Page">
+                        <salesforce:records><![CDATA[#[vars.salesforceProducts]]]></salesforce:records>
+                    </salesforce:upsert>
+
+                    <set-variable
+                        variableName="processedCount"
+                        value="#[vars.processedCount + sizeOf(vars.salesforceProducts)]"
+                        doc:name="Update Incremental Count" />
+                </foreach>
+            </when>
+        </choice>
+
+        <set-payload
+            value='#[output application/json --- {
+                status: "completed",
+                since: vars.since,
+                matchingProducts: vars.totalProducts,
+                totalPages: vars.totalPages,
+                processed: vars.processedCount
+            }]'
+            mimeType="application/json"
+            doc:name="Incremental Sync Response" />
+    </flow>
+
+    <flow name="scheduled-incremental-product-sync-flow">
+        <scheduler disallowConcurrentExecution="true" doc:name="Every 15 Minutes">
+            <scheduling-strategy>
+                <fixed-frequency frequency="15" startDelay="1" timeUnit="MINUTES" />
+            </scheduling-strategy>
+        </scheduler>
+
+        <set-variable
+            variableName="syncStartedAt"
+            value='#[output application/java --- (now() &gt;&gt; "UTC") as String {format: "yyyy-MM-dd HH:mm:ss"}]'
+            doc:name="Capture Sync Start Time" />
+
+        <os:retrieve
+            key="akeneo.products.lastSuccessfulSync"
+            target="lastSuccessfulSync"
+            doc:name="Read Last Successful Sync">
+            <os:default-value><![CDATA[#[vars.syncStartedAt]]]></os:default-value>
+        </os:retrieve>
+
+        <http:request
+            config-ref="Local_Mule_API_Config"
+            method="POST"
+            path="/sync/updated-products"
+            target="scheduledSyncResult"
+            doc:name="Run Incremental Product Sync">
+            <http:query-params><![CDATA[#[{
+                "since": vars.lastSuccessfulSync
+            }]]]></http:query-params>
+        </http:request>
+
+        <os:store
+            key="akeneo.products.lastSuccessfulSync"
+            doc:name="Save Successful Sync Time">
+            <os:value><![CDATA[#[vars.syncStartedAt]]]></os:value>
+        </os:store>
+
+        <logger
+            level="INFO"
+            message='#["Scheduled product sync completed. Since: " ++ vars.lastSuccessfulSync ++ ", checkpoint: " ++ vars.syncStartedAt]'
+            doc:name="Log Scheduled Sync" />
+    </flow>
+</mule>
